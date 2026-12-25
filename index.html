@@ -157,5 +157,47 @@ $('snap').onclick = () => {
   wrap.append(left, right);
   document.body.prepend(wrap);
 </script>
+  <script>
+(function () {
+  const API = 'https://script.google.com/macros/s/AKfycbzWTsD8anAXQnzbVoIQ-ov2pHoB49JpDLm9bBUXJ2P7EeuTPOy4Xt0mbzhLxNhMidP7/exec';
+  const report = document.getElementById('report');
+  const answer = document.getElementById('answer');
+  const field = 'display:block;width:100%;box-sizing:border-box;padding:.6rem;margin-bottom:.5rem;font-size:1rem';
+
+  const code = Object.assign(document.createElement('input'), { type: 'password', placeholder: 'Your passcode' });
+  const question = Object.assign(document.createElement('input'), { placeholder: 'Question (optional)' });
+  const button = Object.assign(document.createElement('button'), { textContent: 'Analyze this picture' });
+  code.style.cssText = question.style.cssText = field;
+  report.insertBefore(code, answer);
+  report.insertBefore(question, answer);
+  report.insertBefore(button, answer);
+
+  button.onclick = async function () {
+    if (!p.videoWidth) { answer.textContent = 'Record a video first, then pause on a picture.'; return; }
+    halt();
+    button.disabled = true;
+    answer.textContent = 'Analyzing…';
+    try {
+      // Send only the part you see when zoomed.
+      const w = p.videoWidth / z, h = p.videoHeight / z;
+      const scale = Math.min(1, 1024 / w);
+      const c = document.createElement('canvas');
+      c.width = w * scale;
+      c.height = h * scale;
+      c.getContext('2d').drawImage(p, ox * (p.videoWidth - w), oy * (p.videoHeight - h), w, h, 0, 0, c.width, c.height);
+      const time = p.currentTime.toFixed(2);
+      const response = await fetch(API, {
+        method: 'POST',
+        body: JSON.stringify({ code: code.value, question: question.value, image: c.toDataURL('image/jpeg', .8).split(',')[1] })
+      });
+      const result = await response.json();
+      answer.textContent = result.error ? 'Error: ' + result.error : 'At ' + time + ' s:\n\n' + result.answer;
+    } catch (e) {
+      answer.textContent = 'Error: ' + e.message;
+    }
+    button.disabled = false;
+  };
+})();
+</script>
 </body>
 </html>
