@@ -139,5 +139,23 @@ $('snap').onclick = () => {
   a.click();
 };
 </script>
+  <style>
+  body { max-width:none; }
+  #wrap { display:grid; grid-template-columns:3fr 2fr; gap:1rem; align-items:start; }
+  #report { border:1px solid #bbb; border-radius:8px; padding:1rem; position:sticky; top:.5rem;
+            max-height:85vh; overflow:auto; white-space:pre-wrap; }
+  @media (max-width:700px) { #wrap { grid-template-columns:1fr; } }
+</style>
+<script>
+  const wrap = document.createElement('div');
+  wrap.id = 'wrap';
+  const left = document.createElement('div');
+  left.append(...[...document.body.children].filter(el => !['SCRIPT', 'STYLE'].includes(el.tagName)));
+  const right = document.createElement('aside');
+  right.id = 'report';
+  right.innerHTML = '<h2>Analysis report</h2><p id="answer">Explanations will appear here.</p>';
+  wrap.append(left, right);
+  document.body.prepend(wrap);
+</script>
 </body>
 </html>
