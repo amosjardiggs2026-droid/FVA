@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FVA Recorder</title>
+<style>
+  body { font-family:system-ui,sans-serif; max-width:40rem; margin:auto; padding:1rem; }
+  video { width:100%; background:#000; }
+  button, a { font-size:1rem; padding:.7rem 1rem; margin:.3rem .3rem 0 0; display:inline-block; }
+</style>
+</head>
+<body>
+<h2>FVA Recorder</h2>
+<video id="view" autoplay muted playsinline></video>
+<p id="status">Tap Start recording.</p>
+<button id="start">Start recording</button>
+<button id="stop" disabled>Stop</button>
+<a id="save" hidden>Save video</a>
+<script>
+const $ = id => document.getElementById(id);
+let recorder, timer;
+
+$('start').onclick = async () => {
+  $('start').disabled = true;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment' }, audio: true });
+    $('view').srcObject = stream;
+    const parts = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = e => parts.push(e.data);
+    recorder.onstop = () => {
+      clearInterval(timer);
+      stream.getTracks().forEach(t => t.stop());
+      const type = recorder.mimeType;
+      $('save').href = URL.createObjectURL(new Blob(parts, { type }));
+      $('save').download = 'fva-test.' + (type.includes('mp4') ? 'mp4' : 'webm');
+      $('save').hidden = false;
+      $('status').textContent = 'Stopped. Tap Save video.';
+      $('start').disabled = false;
+      $('stop').disabled = true;
+    };
+    recorder.start(1000);
+    $('save').hidden = true;
+    $('stop').disabled = false;
+    const began = Date.now();
+    timer = setInterval(() => {
+      $('status').textContent = '🔴 Recording ' + Math.floor((Date.now() - began) / 1000) + ' s';
+    }, 500);
+  } catch (e) {
+    $('status').textContent = 'Error: ' + e.name + ' - ' + e.message;
+    $('start').disabled = false;
+  }
+};
+$('stop').onclick = () => recorder.stop();
+</script>
+</body>
+</html>
