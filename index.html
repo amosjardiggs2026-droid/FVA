@@ -6,27 +6,51 @@
 <title>FVA Recorder</title>
 <style>
   body { font-family:system-ui,sans-serif; max-width:40rem; margin:auto; padding:1rem; }
-  video { width:100%; background:#000; }
+  video { width:100%; background:#000; display:block; }
   button, a { font-size:1rem; padding:.7rem 1rem; margin:.3rem .3rem 0 0; display:inline-block; }
+  [hidden] { display:none !important; }
+  #box { overflow:hidden; }
+  #seek { width:100%; }
 </style>
 </head>
 <body>
 <h2>FVA Recorder</h2>
-<video id="view" autoplay muted playsinline></video>
+<video id="live" autoplay muted playsinline></video>
 <p id="status">Tap Start recording.</p>
 <button id="start">Start recording</button>
+<button id="pause" disabled>Pause recording</button>
 <button id="stop" disabled>Stop</button>
-<a id="save" hidden>Save video</a>
+
+<section id="player" hidden>
+  <h2>Examine video</h2>
+  <div id="box"><video id="play" playsinline></video></div>
+  <input id="seek" type="range" min="0" step="0.01" value="0" aria-label="Video timeline">
+  <p id="time"></p>
+  <button id="go">Play / Pause</button>
+  <button id="slow">Slow motion</button>
+  <button id="normal">Normal speed</button>
+  <button id="reverse">Reverse</button>
+  <button id="back">Step back</button>
+  <button id="next">Step forward</button>
+  <button id="zoom">Zoom 1x</button>
+  <button id="snap">Save picture</button>
+  <a id="save">Save video</a>
+</section>
+
 <script>
 const $ = id => document.getElementById(id);
-let recorder, timer;
+const p = $('play');
+let recorder, timer, rewind, seconds = 0, z = 1, ox = .5, oy = .5;
 
 $('start').onclick = async () => {
   $('start').disabled = true;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: 'environment' }, audio: true });
-    $('view').srcObject = stream;
+    halt();
+    $('player').hidden = true;
+    $('live').hidden = false;
+    $('live').srcObject = stream;
     const parts = [];
     recorder = new MediaRecorder(stream);
     recorder.ondataavailable = e => parts.push(e.data);
@@ -34,26 +58,86 @@ $('start').onclick = async () => {
       clearInterval(timer);
       stream.getTracks().forEach(t => t.stop());
       const type = recorder.mimeType;
-      $('save').href = URL.createObjectURL(new Blob(parts, { type }));
-      $('save').download = 'fva-test.' + (type.includes('mp4') ? 'mp4' : 'webm');
-      $('save').hidden = false;
-      $('status').textContent = 'Stopped. Tap Save video.';
+      p.src = URL.createObjectURL(new Blob(parts, { type }));
+      $('save').href = p.src;
+      $('save').download = 'fva-video.' + (type.includes('mp4') ? 'mp4' : 'webm');
+      $('live').hidden = true;
+      $('player').hidden = false;
+      $('status').textContent = 'Recording finished. Save it before closing this page.';
       $('start').disabled = false;
-      $('stop').disabled = true;
+      $('pause').disabled = $('stop').disabled = true;
     };
     recorder.start(1000);
-    $('save').hidden = true;
-    $('stop').disabled = false;
-    const began = Date.now();
+    seconds = 0;
+    $('pause').textContent = 'Pause recording';
+    $('pause').disabled = $('stop').disabled = false;
+    $('status').textContent = '🔴 Recording 0 s';
     timer = setInterval(() => {
-      $('status').textContent = '🔴 Recording ' + Math.floor((Date.now() - began) / 1000) + ' s';
-    }, 500);
+      if (recorder.state === 'recording') $('status').textContent = '🔴 Recording ' + (++seconds) + ' s';
+    }, 1000);
   } catch (e) {
     $('status').textContent = 'Error: ' + e.name + ' - ' + e.message;
     $('start').disabled = false;
   }
 };
+
+$('pause').onclick = () => {
+  if (recorder.state === 'recording') {
+    recorder.pause();
+    $('pause').textContent = 'Resume recording';
+    $('status').textContent = 'Paused at ' + seconds + ' s';
+  } else {
+    recorder.resume();
+    $('pause').textContent = 'Pause recording';
+  }
+};
 $('stop').onclick = () => recorder.stop();
+
+// Recorded videos often have no length stored; this makes the browser find it.
+p.onloadedmetadata = () => { if (p.duration === Infinity) p.currentTime = 1e9; };
+p.ondurationchange = () => {
+  if (isFinite(p.duration)) { $('seek').max = p.duration; p.currentTime = 0; }
+};
+p.ontimeupdate = () => {
+  $('seek').value = p.currentTime;
+  $('time').textContent = p.currentTime.toFixed(2) + ' s';
+};
+function halt() { clearInterval(rewind); rewind = null; p.pause(); }
+
+$('seek').oninput = () => { halt(); p.currentTime = Number($('seek').value); };
+$('go').onclick = () => {
+  if (rewind || !p.paused) halt(); else p.play();
+};
+$('slow').onclick = () => { halt(); p.playbackRate = .25; p.play(); };
+$('normal').onclick = () => { halt(); p.playbackRate = 1; p.play(); };
+$('reverse').onclick = () => {
+  halt();
+  rewind = setInterval(() => {
+    if (!p.seeking) p.currentTime = Math.max(0, p.currentTime - .1);
+    if (p.currentTime === 0) halt();
+  }, 100);
+};
+$('back').onclick = () => { halt(); p.currentTime = Math.max(0, p.currentTime - 1 / 30); };
+$('next').onclick = () => { halt(); p.currentTime += 1 / 30; };
+
+function applyZoom() {
+  p.style.transformOrigin = (ox * 100) + '% ' + (oy * 100) + '%';
+  p.style.transform = 'scale(' + z + ')';
+  $('zoom').textContent = 'Zoom ' + z + 'x';
+}
+$('zoom').onclick = () => { z = z === 4 ? 1 : z * 2; applyZoom(); };
+p.onclick = e => { ox = e.offsetX / p.clientWidth; oy = e.offsetY / p.clientHeight; applyZoom(); };
+
+$('snap').onclick = () => {
+  const w = p.videoWidth / z, h = p.videoHeight / z;
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  c.getContext('2d').drawImage(p, ox * (p.videoWidth - w), oy * (p.videoHeight - h), w, h, 0, 0, w, h);
+  const a = document.createElement('a');
+  a.href = c.toDataURL('image/jpeg');
+  a.download = 'fva-picture.jpg';
+  a.click();
+};
 </script>
 </body>
 </html>
