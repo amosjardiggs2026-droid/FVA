@@ -18,9 +18,9 @@
   }
 
   read.onclick = () => {
-    const lines = [...report.querySelectorAll('div p')].map(p => p.textContent).join('\n');
-    const single = answer.textContent.startsWith('Explanations') ? '' : answer.textContent;
-    speak(single + '\n' + lines || 'There is no report yet.');
+    const lines = [...report.querySelectorAll(':scope div p')].map(p => p.textContent);
+    if (!answer.textContent.startsWith('Explanations')) lines.unshift(answer.textContent);
+    speak(lines.join('\n') || 'There is no report yet.');
   };
   quiet.onclick = () => speechSynthesis.cancel();
 
