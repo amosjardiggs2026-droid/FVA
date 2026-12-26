@@ -211,5 +211,43 @@ $('snap').onclick = () => {
   <footer style="text-align:center; margin-top:1.5rem; padding:1rem; border-top:1px solid #bbb; font-weight:600;">
   Developed by Tech for Tomorrow
 </footer>
+  <style>
+  body { color:#16213a; background:#fff; }
+  h2 { color:#12306b; }
+  #live, #box { border-radius:14px; border:3px solid #12306b; box-shadow:0 6px 18px rgba(18,48,107,.2); overflow:hidden; }
+
+  button, #save { border:1px solid #c9d4ea; background:#f1f5fd; color:#12306b; border-radius:999px;
+                  font-weight:600; text-decoration:none; cursor:pointer; }
+  button:active, #save:active { transform:scale(.95); }
+  button:disabled { opacity:.4; }
+  #start { background:#c8243c; border-color:#c8243c; color:#fff; }
+  #go, #report button { background:#12306b; border-color:#12306b; color:#fff; }
+  #seek { accent-color:#c8243c; margin:.8rem 0 0; }
+
+  #back::before { content:'⏮ '; }
+  #next::after { content:' ⏭'; }
+  #go::before { content:'⏯ '; }
+  #reverse::before { content:'◀◀ '; }
+  #slow::before { content:'🐢 '; }
+  #zoom::before { content:'🔍 '; }
+  #snap::before { content:'📷 '; }
+  #save::before { content:'💾 '; }
+
+  #report { font-size:14px; line-height:1.6; border-color:#c9d4ea; border-radius:14px; }
+  #report input { font-size:14px !important; border:1px solid #c9d4ea; border-radius:10px; }
+  footer { color:#12306b; }
+</style>
+<script>
+(function () {
+  const out = document.getElementById('answer');
+  new MutationObserver(function () {
+    const clean = out.textContent
+      .replace(/\*\*|__|`/g, '')
+      .replace(/^\s*#{1,6}\s*/gm, '')
+      .replace(/^(\s*)[*-]\s+/gm, '$1• ');
+    if (clean !== out.textContent) out.textContent = clean;
+  }).observe(out, { childList: true });
+})();
+</script>
 </body>
 </html>
