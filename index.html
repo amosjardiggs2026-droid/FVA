@@ -199,5 +199,17 @@ $('snap').onclick = () => {
   };
 })();
 </script>
+  <script>
+(function () {
+  const box = document.querySelector('#report input[type=password]');
+  try { box.value = localStorage.getItem('fvaPasscode') || ''; } catch (e) {}
+  box.addEventListener('input', function () {
+    try { localStorage.setItem('fvaPasscode', box.value); } catch (e) {}
+  });
+})();
+</script>
+  <footer style="text-align:center; margin-top:1.5rem; padding:1rem; border-top:1px solid #bbb; font-weight:600;">
+  Developed by Tech for Tomorrow
+</footer>
 </body>
 </html>
