@@ -1,0 +1,88 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FVA body test</title>
+<body style="font-family:sans-serif;font-size:1.2rem;padding:16px">
+<h2>Body test</h2>
+<p>Choose your football picture, then wait.</p>
+<input type="file" accept="image/*">
+<div id="out"></div>
+<script type="module">
+const LIB = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODELS = 'https://storage.googleapis.com/mediapipe-models/';
+const NAMES = ['Find players', 'Skeleton only', 'Skeleton and colour', 'Everything together'];
+const test = Number(new URLSearchParams(location.search).get('test'));
+
+async function run(file) {
+  const bitmap = await createImageBitmap(file);
+  const picture = document.createElement('canvas');
+  const scale = Math.min(1, 1280 / bitmap.width);
+  picture.width = Math.round(bitmap.width * scale);
+  picture.height = Math.round(bitmap.height * scale);
+  picture.getContext('2d').drawImage(bitmap, 0, 0, picture.width, picture.height);
+  const vision = await import(LIB + '/vision_bundle.mjs');
+  const files = await vision.FilesetResolver.forVisionTasks(LIB + '/wasm');
+  let boxes = [];
+  if (test === 1 || test === 4) {
+    const finder = await vision.ObjectDetector.createFromOptions(files, {
+      baseOptions: { modelAssetPath: MODELS + 'object_detector/efficientdet_lite2/float32/1/efficientdet_lite2.tflite' },
+      runningMode: 'IMAGE', categoryAllowlist: ['person'], scoreThreshold: .3
+    });
+    boxes = finder.detect(picture).detections.map(d => d.boundingBox);
+    if (test === 1) return boxes.length + ' players';
+  }
+  const pose = await vision.PoseLandmarker.createFromOptions(files, {
+    baseOptions: { modelAssetPath: MODELS + 'pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task' },
+    runningMode: 'IMAGE', numPoses: 2, minPoseDetectionConfidence: .3, outputSegmentationMasks: test > 2
+  });
+  const pictures = test === 4 ? boxes.slice(0, 3).map(b => {
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(512 * b.width / b.height));
+    c.height = 512;
+    c.getContext('2d').drawImage(picture, b.originX, b.originY, b.width, b.height, 0, 0, c.width, c.height);
+    return c;
+  }) : [picture];
+  let bodies = 0;
+  for (const c of pictures) {
+    const result = pose.detect(c);
+    bodies += result.landmarks.length;
+    (result.segmentationMasks || []).forEach(m => { m.getAsFloat32Array(); m.close(); });
+  }
+  return bodies + ' bodies';
+}
+
+if (test) {
+  onmessage = async e => {
+    try { parent.postMessage({ ok: true, text: await run(e.data) }, '*'); }
+    catch (error) { parent.postMessage({ ok: false, text: String(error.message || error) }, '*'); }
+  };
+  parent.postMessage({ ready: true }, '*');
+} else {
+  const input = document.querySelector('input'), out = document.getElementById('out');
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    out.textContent = '';
+    input.disabled = true;
+    for (let n = 1; n <= 4; n++) {
+      const row = out.appendChild(document.createElement('p'));
+      row.textContent = '⏳ ' + NAMES[n - 1];
+      const frame = document.createElement('iframe');
+      frame.hidden = true;
+      const result = await new Promise(done => {
+        const timer = setTimeout(() => done({ ok: false, text: 'took too long' }), 90000);
+        onmessage = e => {
+          if (e.source !== frame.contentWindow) return;
+          if (e.data.ready) frame.contentWindow.postMessage(file, '*');
+          else { clearTimeout(timer); done(e.data); }
+        };
+        frame.src = location.pathname + '?test=' + n;
+        document.body.append(frame);
+      });
+      frame.remove();
+      row.textContent = (result.ok ? '🟢 ' : '🔴 ') + NAMES[n - 1] + ': ' + result.text;
+    }
+    input.disabled = false;
+  };
+}
+</script>
