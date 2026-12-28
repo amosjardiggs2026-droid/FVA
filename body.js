@@ -2,7 +2,7 @@
   const section = [...document.querySelectorAll('h2')].find(h => h.textContent === 'Offside check').parentElement;
   const canvas = section.querySelector('canvas'), g = canvas.getContext('2d');
   const inputs = section.querySelectorAll('input');
-  const defShirt = inputs[0], attShirt = inputs[1], hasBall = inputs[4];
+  const attShirt = inputs[1], hasBall = inputs[4];
   const button = Object.assign(document.createElement('button'), { textContent: '🦴 Show skeletons' });
   const info = document.createElement('p');
   canvas.after(button, info);
@@ -15,131 +15,141 @@
   section.addEventListener('change', e => { if (e.target.type === 'file') forget(); }, true);
   section.addEventListener('click', e => { if (e.target.textContent === 'Use paused video picture') forget(); }, true);
 
-  const LIB = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
-  const MODELS = 'https://storage.googleapis.com/mediapipe-models/';
   let loading;
+  const script = src => new Promise((done, fail) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = done;
+    s.onerror = () => { s.remove(); fail(new Error('could not load the body tool')); };
+    document.head.append(s);
+  });
   function load() {
     loading = loading || (async () => {
-      const vision = await import(LIB + '/vision_bundle.mjs');
-      const files = await vision.FilesetResolver.forVisionTasks(LIB + '/wasm');
-      const people = await vision.ObjectDetector.createFromOptions(files, {
-        baseOptions: { modelAssetPath: MODELS + 'object_detector/efficientdet_lite2/float32/1/efficientdet_lite2.tflite' },
-        runningMode: 'IMAGE', categoryAllowlist: ['person'], scoreThreshold: .3
+      await script('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js');
+      await script('https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js');
+      return poseDetection.createDetector(poseDetection.SupportedModels.MoveNet, {
+        modelType: poseDetection.movenet.modelType.MULTIPOSE_LIGHTNING,
+        enableSmoothing: false, multiPoseMaxDimension: 512, minPoseScore: .15
       });
-      const pose = await vision.PoseLandmarker.createFromOptions(files, {
-        baseOptions: { modelAssetPath: MODELS + 'pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task' },
-        runningMode: 'IMAGE', numPoses: 2, minPoseDetectionConfidence: .3, outputSegmentationMasks: true
-      });
-      return { people, pose };
     })();
     loading.catch(() => { loading = null; });
     return loading;
   }
 
-  function sheet(w, h) {
-    const c = document.createElement('canvas');
-    c.width = Math.max(1, Math.round(w));
-    c.height = Math.max(1, Math.round(h));
-    return c;
+  const seen = k => k.score > .2;
+  const middle = (p, ids) => [ids.reduce((s, i) => s + p[i].x, 0) / ids.length, ids.reduce((s, i) => s + p[i].y, 0) / ids.length];
+  const torso = p => Math.hypot(...middle(p, [5, 6]).map((v, i) => v - middle(p, [11, 12])[i]));
+
+  // A human needs shoulders, hips and at least one leg. Hidden hands are allowed.
+  const human = p => [5, 6].some(i => seen(p[i])) && [11, 12].some(i => seen(p[i])) && [13, 14, 15, 16].some(i => seen(p[i]));
+
+  // Seen from behind, the two hips can be swapped. Swap them back so the thighs do not cross.
+  function uncross(p) {
+    const d = (a, b) => Math.hypot(p[a].x - p[b].x, p[a].y - p[b].y);
+    if (d(11, 13) + d(12, 14) > d(12, 13) + d(11, 14)) [p[11], p[12]] = [p[12], p[11]];
   }
 
-  // Look at the whole picture, then at four closer pieces to catch small players.
-  function findPlayers(detector) {
-    const W = clean.width, H = clean.height, found = [];
-    const areas = [[0, 0, 1, 1], [0, 0, .6, .6], [.4, 0, .6, .6], [0, .4, .6, .6], [.4, .4, .6, .6]];
+  async function findPeople(detector, photo) {
+    const W = photo.width, H = photo.height, all = [];
+    const areas = [[0, 0, 1, 1], [0, 0, .6, .6], [.4, 0, .6, .6], [0, .4, .6, .6], [.4, .4, .6, .6], [.2, .2, .6, .6]];
     for (const [ax, ay, aw, ah] of areas) {
-      const piece = sheet(aw * W, ah * H);
-      piece.getContext('2d').drawImage(clean, ax * W, ay * H, aw * W, ah * H, 0, 0, piece.width, piece.height);
-      for (const d of detector.detect(piece).detections) {
-        const b = d.boundingBox;
-        found.push({ x: ax * W + b.originX, y: ay * H + b.originY, w: b.width, h: b.height, score: d.categories[0].score });
+      const piece = document.createElement('canvas');
+      piece.width = Math.round(aw * W);
+      piece.height = Math.round(ah * H);
+      piece.getContext('2d').drawImage(photo, ax * W, ay * H, aw * W, ah * H, 0, 0, piece.width, piece.height);
+      for (const pose of await detector.estimatePoses(piece)) {
+        const p = pose.keypoints.map(k => ({ x: k.x + ax * W, y: k.y + ay * H, score: k.score }));
+        uncross(p);
+        if (human(p)) all.push({ p, score: p.reduce((s, k) => s + k.score, 0) });
       }
     }
-    found.sort((a, b) => b.score - a.score);
+    all.sort((a, b) => b.score - a.score);
     const kept = [];
-    for (const a of found) {
+    for (const a of all) {
+      const ca = middle(a.p, [5, 6, 11, 12]);
       const same = kept.some(b => {
-        const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
-        const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
-        if (w <= 0 || h <= 0) return false;
-        const both = w * h;
-        return both / (a.w * a.h + b.w * b.h - both) > .5 || both / Math.min(a.w * a.h, b.w * b.h) > .8;
+        const cb = middle(b.p, [5, 6, 11, 12]);
+        return Math.hypot(ca[0] - cb[0], ca[1] - cb[1]) < Math.max(torso(a.p), torso(b.p)) * .7;
       });
       if (!same) kept.push(a);
     }
-    return kept;
+    return kept.map(k => k.p);
   }
 
-  function rgb(name, spare) {
-    const c = sheet(1, 1).getContext('2d');
-    c.fillStyle = spare;
+  function shirt(p) {
+    const c = clean.getContext('2d'), colours = [[], [], []];
+    const mix = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+    for (let u = .25; u <= .75; u += .1) {
+      for (let v = .2; v <= .7; v += .1) {
+        const q = mix(mix(p[5], p[6], u), mix(p[11], p[12], u), v);
+        const d = c.getImageData(q.x, q.y, 1, 1).data;
+        for (let i = 0; i < 3; i++) colours[i].push(d[i]);
+      }
+    }
+    return colours.map(list => list.sort((a, b) => a - b)[list.length >> 1]);
+  }
+
+  const gap = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
+
+  function rgb(name) {
+    const c = document.createElement('canvas').getContext('2d');
+    c.fillStyle = 'darkblue';
     c.fillStyle = name.replace(/\s/g, '').toLowerCase();
     c.fillRect(0, 0, 1, 1);
     return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3);
   }
 
-  // Read the shirt colour and decide the team.
-  function team(crop, marks) {
-    const c = crop.getContext('2d'), seen = [[], [], []];
-    const mix = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
-    for (let u = .25; u <= .75; u += .1) {
-      for (let v = .2; v <= .7; v += .1) {
-        const q = mix(mix(marks[11], marks[12], u), mix(marks[23], marks[24], u), v);
-        const d = c.getImageData(q.x * crop.width, q.y * crop.height, 1, 1).data;
-        for (let i = 0; i < 3; i++) seen[i].push(d[i]);
-      }
+  // Group players by jersey colour. The group nearest the attacking colour is red.
+  function teams(people) {
+    const groups = [];
+    people.forEach((p, i) => {
+      const colour = shirt(p);
+      const near = groups.find(x => gap(colour, x.colour) < 90);
+      if (near) near.players.push(i);
+      else groups.push({ colour, players: [i] });
+    });
+    groups.sort((a, b) => b.players.length - a.players.length);
+    const wanted = rgb(attShirt.value);
+    if (groups[1] && gap(groups[1].colour, wanted) < gap(groups[0].colour, wanted)) {
+      [groups[0], groups[1]] = [groups[1], groups[0]];
     }
-    const shirt = seen.map(list => list.sort((a, b) => a - b)[list.length >> 1]);
-    const gap = other => Math.hypot(...shirt.map((v, i) => v - other[i]));
-    const toDef = gap(rgb(defShirt.value, 'lightblue')), toAtt = gap(rgb(attShirt.value, 'darkblue'));
-    if (Math.min(toDef, toAtt) > 140) return [0, 190, 80];
-    return toAtt < toDef ? [230, 20, 20] : [20, 80, 255];
+    const result = [];
+    groups.forEach((x, n) => x.players.forEach(i => result[i] = ['#e31414', '#1450ff', '#ffb400'][Math.min(n, 2)]));
+    return result;
   }
 
-  const BONES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24],
-    [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [29, 31], [27, 31], [28, 30], [30, 32], [28, 32]];
-  const JOINTS = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32];
+  const LIMBS = [[5, 7], [7, 9], [6, 8], [8, 10], [11, 13], [13, 15], [12, 14], [14, 16]];
+  const BONES = [[5, 6], [5, 11], [6, 12], [11, 12], ...LIMBS];
 
-  function paint(pose, box, out, done) {
-    const x = box.x - box.w * .15, y = box.y - box.h * .1, w = box.w * 1.3, h = box.h * 1.2;
-    const crop = sheet(512 * w / h, 512);
-    crop.getContext('2d').drawImage(clean, x, y, w, h, 0, 0, crop.width, crop.height);
-    const result = pose.detect(crop);
-    const masks = result.segmentationMasks || [];
-    try {
-      const off = m => Math.hypot((m[11].x + m[12].x + m[23].x + m[24].x) / 4 - .5,
-        (m[11].y + m[12].y + m[23].y + m[24].y) / 4 - .45);
-      let best = -1;
-      result.landmarks.forEach((m, i) => { if (best < 0 || off(m) < off(result.landmarks[best])) best = i; });
-      if (best < 0) return false;
-      const marks = result.landmarks[best];
-      const at = i => [x + marks[i].x * w, y + marks[i].y * h];
-      const hip = [(at(23)[0] + at(24)[0]) / 2, (at(23)[1] + at(24)[1]) / 2];
-      if (done.some(d => Math.hypot(d[0] - hip[0], d[1] - hip[1]) < box.h * .12)) return true;
-      done.push(hip);
-      const colour = team(crop, marks);
-      const o = out.getContext('2d');
-      if (masks[best]) {
-        const values = masks[best].getAsFloat32Array();
-        const body = sheet(masks[best].width, masks[best].height);
-        const data = new ImageData(body.width, body.height);
-        values.forEach((v, i) => { if (v > .5) data.data.set([...colour, 210], i * 4); });
-        body.getContext('2d').putImageData(data, 0, 0);
-        o.drawImage(body, x, y, w, h);
-      }
-      o.lineCap = 'round';
-      o.strokeStyle = o.fillStyle = 'white';
-      o.lineWidth = Math.max(2, box.h / 60);
-      o.beginPath();
-      BONES.forEach(([a, b]) => { o.moveTo(...at(a)); o.lineTo(...at(b)); });
-      o.moveTo(...at(0));
-      o.lineTo((at(11)[0] + at(12)[0]) / 2, (at(11)[1] + at(12)[1]) / 2);
-      o.stroke();
-      JOINTS.forEach(i => { o.beginPath(); o.arc(...at(i), o.lineWidth * .9, 0, 7); o.fill(); });
-      return true;
-    } finally {
-      masks.forEach(m => m.close());
-    }
+  function path(o, p, pairs) {
+    o.beginPath();
+    pairs.forEach(([a, b]) => { if (seen(p[a]) && seen(p[b])) { o.moveTo(p[a].x, p[a].y); o.lineTo(p[b].x, p[b].y); } });
+    o.stroke();
+  }
+
+  function paint(o, p, colour) {
+    const t = Math.max(12, torso(p));
+    o.lineCap = o.lineJoin = 'round';
+    o.strokeStyle = o.fillStyle = colour;
+    o.lineWidth = t * .28;
+    path(o, p, LIMBS);
+    o.beginPath();
+    [5, 6, 12, 11].forEach((i, n) => n ? o.lineTo(p[i].x, p[i].y) : o.moveTo(p[i].x, p[i].y));
+    o.closePath();
+    o.fill();
+    o.stroke();
+    const neck = middle(p, [5, 6]);
+    const hips = middle(p, [11, 12]);
+    const head = [neck[0] + (neck[0] - hips[0]) * .4, neck[1] + (neck[1] - hips[1]) * .4];
+    o.beginPath();
+    o.arc(head[0], head[1], t * .24, 0, 7);
+    o.fill();
+  }
+
+  function bones(o, p) {
+    o.strokeStyle = 'white';
+    o.lineWidth = Math.max(2, torso(p) * .05);
+    path(o, p, BONES);
   }
 
   button.onclick = async () => {
@@ -148,16 +158,19 @@
     button.disabled = true;
     info.textContent = 'Please wait. Finding players. The first time uses extra data…';
     try {
-      const tools = await load();
-      await new Promise(r => setTimeout(r, 50));
+      const people = await findPeople(await load(), clean);
       if (mine !== picture) return;
-      const out = sheet(clean.width, clean.height), done = [];
-      let missed = 0;
-      findPlayers(tools.people).forEach(box => { if (!paint(tools.pose, box, out, done)) missed++; });
+      const colour = teams(people);
+      const sheet = () => Object.assign(document.createElement('canvas'), { width: clean.width, height: clean.height });
+      const bodies = sheet(), out = sheet(), o = out.getContext('2d');
+      people.forEach((p, i) => paint(bodies.getContext('2d'), p, colour[i]));
+      o.globalAlpha = .75;
+      o.drawImage(bodies, 0, 0);
+      o.globalAlpha = 1;
+      people.forEach(p => bones(o, p));
       layer = out;
       hasBall.onchange();
-      info.textContent = 'Red = attacking team. Blue = defending team. Green = other shirt. Players drawn: ' +
-        done.length + '. Missed: ' + missed + '.';
+      info.textContent = 'People found: ' + people.length + '. Red = attacking team. Blue = other team. Orange = anyone else.';
     } catch (e) {
       info.textContent = 'Body detection error: ' + e.message;
     } finally {
