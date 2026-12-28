@@ -1,0 +1,147 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FVA skeleton test</title>
+<body style="font-family:sans-serif;font-size:1.2rem;padding:16px">
+<h2>Skeleton test</h2>
+<input type="file" accept="image/*">
+<p id="info">Choose your football picture.</p>
+<canvas style="width:100%"></canvas>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js"></script>
+<script>
+const input = document.querySelector('input'), info = document.getElementById('info');
+const canvas = document.querySelector('canvas'), g = canvas.getContext('2d');
+let loading;
+
+function load() {
+  loading = loading || poseDetection.createDetector(poseDetection.SupportedModels.MoveNet, {
+    modelType: poseDetection.movenet.modelType.MULTIPOSE_LIGHTNING,
+    enableSmoothing: false, multiPoseMaxDimension: 512, minPoseScore: .15
+  });
+  loading.catch(() => { loading = null; });
+  return loading;
+}
+
+const seen = k => k.score > .2;
+const middle = (p, ids) => [ids.reduce((s, i) => s + p[i].x, 0) / ids.length, ids.reduce((s, i) => s + p[i].y, 0) / ids.length];
+const torso = p => Math.hypot(...middle(p, [5, 6]).map((v, i) => v - middle(p, [11, 12])[i]));
+
+// A human needs shoulders, hips and at least one leg. Hidden hands are allowed.
+const human = p => [5, 6].some(i => seen(p[i])) && [11, 12].some(i => seen(p[i])) && [13, 14, 15, 16].some(i => seen(p[i]));
+
+async function findPeople(detector, photo) {
+  const W = photo.width, H = photo.height, all = [];
+  const areas = [[0, 0, 1, 1], [0, 0, .6, .6], [.4, 0, .6, .6], [0, .4, .6, .6], [.4, .4, .6, .6], [.2, .2, .6, .6]];
+  for (const [ax, ay, aw, ah] of areas) {
+    const piece = document.createElement('canvas');
+    piece.width = Math.round(aw * W);
+    piece.height = Math.round(ah * H);
+    piece.getContext('2d').drawImage(photo, ax * W, ay * H, aw * W, ah * H, 0, 0, piece.width, piece.height);
+    for (const pose of await detector.estimatePoses(piece)) {
+      const p = pose.keypoints.map(k => ({ x: k.x + ax * W, y: k.y + ay * H, score: k.score }));
+      if (human(p)) all.push({ p, score: p.reduce((s, k) => s + k.score, 0) });
+    }
+  }
+  all.sort((a, b) => b.score - a.score);
+  const kept = [];
+  for (const a of all) {
+    const ca = middle(a.p, [5, 6, 11, 12]);
+    const same = kept.some(b => {
+      const cb = middle(b.p, [5, 6, 11, 12]);
+      return Math.hypot(ca[0] - cb[0], ca[1] - cb[1]) < Math.max(torso(a.p), torso(b.p)) * .7;
+    });
+    if (!same) kept.push(a);
+  }
+  return kept.map(k => k.p);
+}
+
+function shirt(p) {
+  const colours = [[], [], []];
+  const mix = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+  for (let u = .25; u <= .75; u += .1) {
+    for (let v = .2; v <= .7; v += .1) {
+      const q = mix(mix(p[5], p[6], u), mix(p[11], p[12], u), v);
+      const d = g.getImageData(q.x, q.y, 1, 1).data;
+      for (let i = 0; i < 3; i++) colours[i].push(d[i]);
+    }
+  }
+  return colours.map(list => list.sort((a, b) => a - b)[list.length >> 1]);
+}
+
+// Group players by jersey colour, so it works with any two team colours.
+function teams(people) {
+  const groups = [];
+  people.forEach((p, i) => {
+    const c = shirt(p);
+    const near = groups.find(x => Math.hypot(...c.map((v, n) => v - x.colour[n])) < 90);
+    if (near) near.players.push(i);
+    else groups.push({ colour: c, players: [i] });
+  });
+  groups.sort((a, b) => b.players.length - a.players.length);
+  const result = [];
+  groups.forEach((x, n) => x.players.forEach(i => result[i] = ['#e31414', '#1450ff', '#ffb400'][Math.min(n, 2)]));
+  return result;
+}
+
+const LIMBS = [[5, 7], [7, 9], [6, 8], [8, 10], [11, 13], [13, 15], [12, 14], [14, 16]];
+const BONES = [[5, 6], [5, 11], [6, 12], [11, 12], ...LIMBS];
+
+function path(o, p, pairs) {
+  o.beginPath();
+  pairs.forEach(([a, b]) => { if (seen(p[a]) && seen(p[b])) { o.moveTo(p[a].x, p[a].y); o.lineTo(p[b].x, p[b].y); } });
+  o.stroke();
+}
+
+function paint(o, p, colour) {
+  const t = Math.max(12, torso(p));
+  o.lineCap = o.lineJoin = 'round';
+  o.strokeStyle = o.fillStyle = colour;
+  o.lineWidth = t * .28;
+  path(o, p, LIMBS);
+  o.beginPath();
+  [5, 6, 12, 11].forEach((i, n) => n ? o.lineTo(p[i].x, p[i].y) : o.moveTo(p[i].x, p[i].y));
+  o.closePath();
+  o.fill();
+  o.stroke();
+  const neck = middle(p, [5, 6]);
+  const head = seen(p[0]) ? [p[0].x, p[0].y] : [neck[0], neck[1] - t * .35];
+  o.beginPath();
+  o.arc(head[0], head[1], t * .24, 0, 7);
+  o.fill();
+}
+
+function bones(p) {
+  g.strokeStyle = 'white';
+  g.lineWidth = Math.max(2, torso(p) * .05);
+  path(g, p, BONES);
+}
+
+input.onchange = async () => {
+  if (!input.files[0]) return;
+  input.disabled = true;
+  try {
+    info.textContent = 'Please wait. The first time uses extra data…';
+    const photo = await createImageBitmap(input.files[0]);
+    const scale = Math.min(1, 1280 / photo.width);
+    canvas.width = Math.round(photo.width * scale);
+    canvas.height = Math.round(photo.height * scale);
+    g.drawImage(photo, 0, 0, canvas.width, canvas.height);
+    const people = await findPeople(await load(), canvas);
+    const colour = teams(people);
+    const layer = document.createElement('canvas');
+    layer.width = canvas.width;
+    layer.height = canvas.height;
+    const o = layer.getContext('2d');
+    people.forEach((p, i) => paint(o, p, colour[i]));
+    g.globalAlpha = .75;
+    g.drawImage(layer, 0, 0);
+    g.globalAlpha = 1;
+    people.forEach(bones);
+    info.textContent = 'People found: ' + people.length + '. Red and blue are the two biggest jersey groups. Orange is anyone else.';
+  } catch (e) {
+    info.textContent = 'Error: ' + e.message;
+  }
+  input.disabled = false;
+};
+</script>
