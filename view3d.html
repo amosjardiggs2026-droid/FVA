@@ -13,7 +13,7 @@ canvas{width:100%;display:block}
 <input id="code" type="password" placeholder="App passcode">
 <input id="file" type="file" accept="image/*">
 <p>Box near the goal: <select id="box"><option value="small">Small box</option><option value="big">Big penalty box</option></select></p>
-<p id="say">Type your passcode, then choose a picture.</p>
+<p id="say">Loading the page…</p>
 <div id="scene" hidden>
   <canvas id="c"></canvas>
   <button data-view="camera">Camera side</button>
@@ -25,6 +25,9 @@ canvas{width:100%;display:block}
 </div>
 <p id="help" hidden>Positions wrong? Drag the field dots: yellow and orange on the box corners, pink and white on the bottom of the goalposts.</p>
 <canvas id="photo" width="0" height="0"></canvas>
+<script>
+window.onerror = (message, file, line) => { document.getElementById('say').textContent = 'Error: ' + message + ' (line ' + line + ')'; };
+</script>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js"></script>
 <script>
@@ -190,4 +193,151 @@ $('#file').onchange = () => {
       if (good(data.ball)) { const [x, y] = place(data.ball); marks.push({ x, y, team: 'ball' }); }
       drawPhoto();
       $('#help').hidden = false;
-      az = 90 * (corners[2][0] >
+      az = 90 * (corners[2][0] > corners[1][0] ? 1 : -1);
+      el = 18;
+      update();
+      $('#say').textContent = 'Players found: ' + people.length + '. ' +
+        (ok ? 'Check the field dots on the picture below.' : 'The field was not found ' + (problem ? '(' + problem + ')' : '') + '. Drag the four dots below.');
+    } catch (e) {
+      $('#say').textContent = 'Error: ' + e.message;
+    }
+  };
+  image.src = URL.createObjectURL(file);
+};
+$('#box').onchange = () => { if (corners.length) update(); };
+
+const at = e => {
+  const r = photo.getBoundingClientRect();
+  return [(e.clientX - r.left) * photo.width / r.width, (e.clientY - r.top) * photo.height / r.height];
+};
+photo.onpointerdown = e => {
+  if (!corners.length) return;
+  const q = at(e), far = corners.map(k => Math.hypot(k[0] - q[0], k[1] - q[1]));
+  held = far.indexOf(Math.min(...far));
+  if (far[held] > photo.width / 8) held = -1;
+  else photo.setPointerCapture(e.pointerId);
+};
+photo.onpointermove = e => { if (held >= 0) { corners[held] = at(e); drawPhoto(); } };
+photo.onpointerup = photo.onpointercancel = () => { if (held >= 0) { held = -1; update(); } };
+
+// Work out how a point on the picture maps to a point on the grass.
+function solve(from, to) {
+  const A = [];
+  from.forEach(([x, y], i) => {
+    const [X, Z] = to[i];
+    A.push([x, y, 1, 0, 0, 0, -X * x, -X * y, X], [0, 0, 0, x, y, 1, -Z * x, -Z * y, Z]);
+  });
+  for (let n = 0; n < 8; n++) {
+    let best = n;
+    for (let r = n + 1; r < 8; r++) if (Math.abs(A[r][n]) > Math.abs(A[best][n])) best = r;
+    [A[n], A[best]] = [A[best], A[n]];
+    if (Math.abs(A[n][n]) < 1e-9) return null;
+    for (let r = 0; r < 8; r++) {
+      if (r === n) continue;
+      const k = A[r][n] / A[n][n];
+      for (let j = n; j < 9; j++) A[r][j] -= k * A[n][j];
+    }
+  }
+  return A.map((row, i) => row[8] / row[i]);
+}
+const ground = (x, y) => {
+  const w = H[6] * x + H[7] * y + 1;
+  return [(H[0] * x + H[1] * y + H[2]) / w, (H[3] * x + H[4] * y + H[5]) / w];
+};
+
+let az = 55, el = 16, W = 360, Hh = 260, cam, F, R, U, f;
+const sub = (a, b) => a.map((v, i) => v - b[i]), dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = a => a.map(v => v / Math.hypot(...a));
+const toCamera = p => { const v = sub(p, cam); return [dot3(v, R), dot3(v, U), dot3(v, F)]; };
+const screen = q => [W / 2 + f * q[0] / q[2], Hh / 2 - f * q[1] / q[2]];
+
+function segment(p, q, colour, width) {
+  let a = toCamera(p), b = toCamera(q);
+  if (a[2] < 1 && b[2] < 1) return;
+  const cut = (x, y) => { const t = (1 - x[2]) / (y[2] - x[2]); return x.map((v, i) => v + (y[i] - v) * t); };
+  if (a[2] < 1) a = cut(a, b);
+  if (b[2] < 1) b = cut(b, a);
+  d.strokeStyle = colour;
+  d.lineWidth = width;
+  d.beginPath();
+  d.moveTo(...screen(a));
+  d.lineTo(...screen(b));
+  d.stroke();
+}
+const flat = points => points.slice(1).forEach((p, i) => segment([points[i][0], 0, points[i][1]], [p[0], 0, p[1]], 'white', 1.5));
+
+function render() {
+  const a = az * Math.PI / 180, e = el * Math.PI / 180, target = [0, 1, 12], far = 44;
+  cam = [target[0] + far * Math.cos(e) * Math.sin(a), target[1] + far * Math.sin(e), target[2] + far * Math.cos(e) * Math.cos(a)];
+  F = unit(sub(target, cam));
+  R = unit(cross(F, [0, 1, 0]));
+  U = cross(R, F);
+  f = W * 1.15;
+  d.fillStyle = '#2f8f3a';
+  d.fillRect(0, 0, W, Hh);
+  d.lineCap = 'round';
+  const sky = Hh / 2 + f * F[1] / Math.hypot(F[0], F[2]);
+  if (el < 60 && sky > 0) { d.fillStyle = '#bcd9f0'; d.fillRect(0, 0, W, sky); }
+  flat([[-34, 0], [34, 0], [34, 45], [-34, 45], [-34, 0]]);
+  flat([[-20.16, 0], [-20.16, 16.5], [20.16, 16.5], [20.16, 0]]);
+  flat([[-9.16, 0], [-9.16, 5.5], [9.16, 5.5], [9.16, 0]]);
+  const x = 3.66, h = 2.44;
+  [-x, x].forEach(px => {
+    segment([px, 0, 0], [px, h, 0], 'white', 3);
+    segment([px, h, 0], [px, h, -2], '#ddd', 1);
+    segment([px, h, -2], [px, 0, -2], '#ddd', 1);
+  });
+  segment([-x, h, 0], [x, h, 0], 'white', 3);
+  segment([-x, h, -2], [x, h, -2], '#ddd', 1);
+  const things = marks.map(m => {
+    const [X, Z] = ground(m.x, m.y);
+    return { X, Z, team: m.team, depth: toCamera([X, 1, Z])[2] };
+  }).filter(t => Math.abs(t.X) < 40 && t.Z > -4 && t.Z < 60).sort((p, q) => q.depth - p.depth);
+  things.forEach(({ X, Z, team, depth }) => {
+    if (depth < 1) return;
+    if (team === 'ball') {
+      d.fillStyle = 'white';
+      d.beginPath();
+      d.arc(...screen(toCamera([X, .2, Z])), Math.max(3, f * .2 / depth), 0, 7);
+      d.fill();
+      return;
+    }
+    const w = Math.max(2, f * .26 / depth), at = (dx, y, dz = 0) => [X + dx, y, Z + dz];
+    [[at(-.4, 0, .3), at(-.15, .9)], [at(.4, 0, -.3), at(.15, .9)], [at(-.65, 1), at(-.3, 1.5)], [at(.65, 1), at(.3, 1.5)]]
+      .forEach(s => segment(s[0], s[1], team, w));
+    segment(at(0, .9), at(0, 1.5), team, w * 2);
+    d.fillStyle = team;
+    d.beginPath();
+    d.arc(...screen(toCamera(at(0, 1.85))), f * .22 / depth, 0, 7);
+    d.fill();
+  });
+}
+
+function size() {
+  W = c.clientWidth || 360;
+  Hh = Math.round(W * .62);
+  const r = window.devicePixelRatio || 1;
+  c.width = W * r;
+  c.height = Hh * r;
+  d.setTransform(r, 0, 0, r, 0, 0);
+}
+
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => {
+  const views = { camera: [90 * side, 18], other: [-90 * side, 18], behind: [180, 18], front: [0, 14], top: [90 * side, 89] };
+  [az, el] = views[b.dataset.view];
+  render();
+});
+
+let last = null;
+c.onpointerdown = e => { last = [e.clientX, e.clientY]; c.setPointerCapture(e.pointerId); };
+c.onpointermove = e => {
+  if (!last) return;
+  az -= (e.clientX - last[0]) * .5;
+  el = Math.min(89, Math.max(5, el + (e.clientY - last[1]) * .3));
+  last = [e.clientX, e.clientY];
+  render();
+};
+c.onpointerup = c.onpointercancel = () => { last = null; };
+$('#say').textContent = 'Ready. Type your passcode, then choose a picture.';
+</script>
