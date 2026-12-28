@@ -1,96 +1,78 @@
 (function () {
   const player = document.getElementById('player');
   const make = text => Object.assign(document.createElement('button'), { textContent: text });
-  const off = make('📏 Offside line'), goal = make('🥅 Goal line');
-  const undo = make('↩ Undo'), keep = make('📷 Save lines'), close = make('✖ Close');
+  const open = make('🥅 Goal line'), keep = make('📷 Save line'), close = make('✖ Close');
   const help = document.createElement('p');
+  help.textContent = 'Drag the two ORANGE dots onto the back edge of the goal line. A goal needs the WHOLE ball ' +
+    'past the line. Only reliable from a camera level with the goal line.';
   const canvas = document.createElement('canvas');
-  canvas.style.cssText = 'width:100%;touch-action:manipulation;cursor:crosshair';
+  canvas.style.cssText = 'width:100%;touch-action:none';
   const tools = document.createElement('div');
-  tools.append(help, canvas, undo, keep, close);
+  tools.append(help, canvas, keep, close);
   tools.hidden = true;
-  player.append(off, goal, tools);
+  player.append(open, tools);
 
-  const g = canvas.getContext('2d');
-  const frame = document.createElement('canvas');
-  let mode = '', taps = [];
+  const g = canvas.getContext('2d'), frame = document.createElement('canvas');
+  let dots = [], held = -1;
 
-  const steps = {
-    offside: [
-      'Tap a point on a pitch line that runs ACROSS the field like the goal line (for example the penalty area front line).',
-      'Tap a second point, far along the SAME line.',
-      'Tap a point on ANOTHER line that runs the same way (goal line or goal area line).',
-      'Tap a second point on that other line.',
-      'Tap the part of the second-last defender nearest the goal line, at ground level.',
-      'Tap the same for the attacker.',
-      'Yellow = defender, red = attacker. Judge at the moment the ball is played. This is an aid, not an official decision.'
-    ],
-    goal: [
-      'Tap the back edge of the goal line, at one goalpost.',
-      'Tap the back edge of the goal line, at the other goalpost.',
-      'It is a goal only if the WHOLE ball is past the line. Reliable only from a camera level with the goal line.'
-    ]
-  };
-
-  // A point is [x, y, 1]. The cross product gives lines and where they meet.
-  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-
-  function line(l, colour) {
-    const a = l[0], b = l[1], c = l[2], W = canvas.width, H = canvas.height;
-    if (!a && !b) return;
-    g.strokeStyle = colour;
-    g.lineWidth = Math.max(2, W / 400);
+  function draw() {
+    const W = canvas.width, H = canvas.height;
+    g.drawImage(frame, 0, 0);
+    const [a, b] = dots, dx = b[0] - a[0], dy = b[1] - a[1];
+    const far = 4 * (W + H) / (Math.hypot(dx, dy) || 1);
+    g.strokeStyle = 'yellow';
+    g.lineWidth = Math.max(2, W / 500);
     g.beginPath();
-    if (Math.abs(b) > Math.abs(a)) { g.moveTo(0, -c / b); g.lineTo(W, -(a * W + c) / b); }
-    else { g.moveTo(-c / a, 0); g.lineTo(-(b * H + c) / a, H); }
+    g.moveTo(a[0] - dx * far, a[1] - dy * far);
+    g.lineTo(a[0] + dx * far, a[1] + dy * far);
+    g.stroke();
+    // Small rings, so the paint under each dot stays visible.
+    g.strokeStyle = 'orange';
+    dots.forEach(d => { g.beginPath(); g.arc(d[0], d[1], W / 60, 0, 7); g.stroke(); });
+    if (held < 0) return;
+    // Magnifier in the corner away from your finger.
+    const d = dots[held], size = W / 4, x = d[0] < W / 2 ? W - size : 0;
+    g.drawImage(frame, d[0] - size / 8, d[1] - size / 8, size / 4, size / 4, x, 0, size, size);
+    g.strokeRect(x, 0, size, size);
+    g.beginPath();
+    g.moveTo(x + size / 2 - 12, size / 2);
+    g.lineTo(x + size / 2 + 12, size / 2);
+    g.moveTo(x + size / 2, size / 2 - 12);
+    g.lineTo(x + size / 2, size / 2 + 12);
     g.stroke();
   }
 
-  function draw() {
-    g.drawImage(frame, 0, 0);
-    const size = Math.max(4, canvas.width / 200);
-    if (mode === 'offside') {
-      if (taps.length >= 2) line(cross(taps[0], taps[1]), 'white');
-      if (taps.length >= 4) {
-        line(cross(taps[2], taps[3]), 'white');
-        const meet = cross(cross(taps[0], taps[1]), cross(taps[2], taps[3]));
-        if (taps[4]) line(cross(taps[4], meet), 'yellow');
-        if (taps[5]) line(cross(taps[5], meet), 'red');
-      }
-    } else if (taps.length >= 2) line(cross(taps[0], taps[1]), 'yellow');
-    g.fillStyle = 'cyan';
-    taps.forEach(t => { g.beginPath(); g.arc(t[0], t[1], size, 0, 7); g.fill(); });
-    help.textContent = steps[mode][taps.length];
-  }
+  const at = e => {
+    const r = canvas.getBoundingClientRect();
+    return [(e.clientX - r.left) * canvas.width / r.width, (e.clientY - r.top) * canvas.height / r.height];
+  };
+  canvas.onpointerdown = e => {
+    const q = at(e), far = dots.map(d => Math.hypot(d[0] - q[0], d[1] - q[1]));
+    held = far.indexOf(Math.min(...far));
+    if (far[held] > canvas.width / 10) { held = -1; return; }
+    canvas.setPointerCapture(e.pointerId);
+    draw();
+  };
+  canvas.onpointermove = e => { if (held >= 0) { dots[held] = at(e); draw(); } };
+  canvas.onpointerup = canvas.onpointercancel = () => { if (held >= 0) { held = -1; draw(); } };
 
-  function open(kind) {
+  open.onclick = () => {
     if (!p.videoWidth) return;
     halt();
     const w = p.videoWidth / z, h = p.videoHeight / z;
     frame.width = canvas.width = w;
     frame.height = canvas.height = h;
     frame.getContext('2d').drawImage(p, ox * (p.videoWidth - w), oy * (p.videoHeight - h), w, h, 0, 0, w, h);
-    mode = kind;
-    taps = [];
+    dots = [[w * .7, h * .3], [w * .85, h * .7]];
     tools.hidden = false;
     draw();
     tools.scrollIntoView({ behavior: 'smooth' });
-  }
-
-  canvas.onclick = e => {
-    if (taps.length >= steps[mode].length - 1) return;
-    const r = canvas.getBoundingClientRect();
-    taps.push([(e.clientX - r.left) * canvas.width / r.width, (e.clientY - r.top) * canvas.height / r.height, 1]);
-    draw();
   };
-  off.onclick = () => open('offside');
-  goal.onclick = () => open('goal');
-  undo.onclick = () => { taps.pop(); draw(); };
   close.onclick = () => { tools.hidden = true; };
   keep.onclick = () => {
     const a = document.createElement('a');
     a.href = canvas.toDataURL('image/jpeg', .9);
-    a.download = 'fva-' + mode + '-line.jpg';
+    a.download = 'fva-goal-line.jpg';
     a.click();
   };
 })();
