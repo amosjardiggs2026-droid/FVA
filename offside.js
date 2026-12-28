@@ -1,18 +1,21 @@
 (function () {
   const API = 'https://script.google.com/macros/s/AKfycbzWTsD8anAXQnzbVoIQ-ov2pHoB49JpDLm9bBUXJ2P7EeuTPOy4Xt0mbzhLxNhMidP7/exec';
   const box = document.createElement('div');
-  box.innerHTML = '<h2>Automatic offside line</h2><label>Photo: <input type="file" accept="image/*"></label> ' +
-    '<button>Use paused video picture</button><p></p><canvas style="width:100%" width="0" height="0"></canvas>' +
-    '<label>Move a point, then tap the picture: <select><option value="">none</option>' +
-    '<option value="0">Line A, point 1</option><option value="1">Line A, point 2</option>' +
-    '<option value="2">Line B, point 1</option><option value="3">Line B, point 2</option>' +
-    '<option value="4">Defender (yellow)</option><option value="5">Attacker (red)</option></select></label>';
+  box.innerHTML = '<h2>Automatic offside line</h2>' +
+    '<p>Defending shirt colour: <input id="def" value="light blue" size="10"> ' +
+    'Attacking shirt colour: <input id="att" value="dark blue" size="10"></p>' +
+    '<label>Photo: <input type="file" accept="image/*"></label> <button>Use paused video picture</button>' +
+    '<p></p><canvas width="0" height="0" style="width:100%;touch-action:none"></canvas>';
   document.getElementById('stop').parentElement.append(box);
 
-  const file = box.querySelector('input'), use = box.querySelector('button');
-  const info = box.querySelector('p'), canvas = box.querySelector('canvas'), pick = box.querySelector('select');
+  const [def, att, file] = box.querySelectorAll('input');
+  const use = box.querySelector('button'), canvas = box.querySelector('canvas');
+  const info = box.querySelectorAll('p')[1];
   const g = canvas.getContext('2d'), base = document.createElement('canvas');
-  let points = [], job = 0;
+  const colours = ['orange', 'orange', 'magenta', 'magenta', 'yellow', 'red'];
+  const help = 'Drag the two ORANGE dots onto one white line that runs like the goal line, and the two ' +
+    'PINK dots onto another such line. Put YELLOW on the defender’s feet and RED on the attacker’s feet.';
+  let points = [], held = -1, job = 0;
 
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   function line([a, b, c], colour) {
@@ -30,49 +33,64 @@
     if (points.length < 6) return;
     const first = cross(points[0], points[1]), second = cross(points[2], points[3]);
     const meet = cross(first, second);
-    line(first, 'white');
-    line(second, 'white');
+    line(first, 'orange');
+    line(second, 'magenta');
     line(cross(points[4], meet), 'yellow');
     line(cross(points[5], meet), 'red');
     points.forEach((q, i) => {
-      g.fillStyle = i === 4 ? 'yellow' : i === 5 ? 'red' : 'cyan';
+      g.fillStyle = colours[i];
+      g.strokeStyle = 'black';
       g.beginPath();
-      g.arc(q[0], q[1], Math.max(4, canvas.width / 200), 0, 7);
+      g.arc(q[0], q[1], canvas.width / 90, 0, 7);
       g.fill();
+      g.stroke();
     });
   }
 
   async function analyze(source, width, height) {
     const mine = ++job, scale = Math.min(1, 1280 / width);
-    base.width = canvas.width = Math.round(width * scale);
-    base.height = canvas.height = Math.round(height * scale);
-    base.getContext('2d').drawImage(source, 0, 0, base.width, base.height);
+    const W = base.width = canvas.width = Math.round(width * scale);
+    const H = base.height = canvas.height = Math.round(height * scale);
+    base.getContext('2d').drawImage(source, 0, 0, W, H);
     points = [];
     draw();
     info.textContent = 'Scanning the field…';
     const question = 'Reply ONLY JSON. Points are [x,y] from 0 to 1000 across width and height: ' +
       '{"line1":[[x,y],[x,y]],"line2":[[x,y],[x,y]],"defender":[x,y],"attacker":[x,y]}. ' +
-      'line1,line2: two far-apart points on each of two different painted pitch lines parallel to the goal line. ' +
-      'defender: feet of the defending outfield player nearest that goal line, not the keeper. ' +
-      'attacker: feet of the attacker nearest it.';
+      'line1 and line2 are two different WHITE painted lines parallel to the goal line (goal line, goal area ' +
+      'front line or penalty area front line). Both points of a line must lie on the paint, far apart. ' +
+      'defender: feet of the ' + def.value + ' shirt outfield player nearest the goal line. ' +
+      'attacker: feet of the ' + att.value + ' shirt player nearest the goal line.';
+    let found = null, problem = '';
     try {
       const response = await fetch(API, { method: 'POST', body: JSON.stringify({
         code: document.querySelector('#report input[type=password]').value,
         question: question, image: base.toDataURL('image/jpeg', .85).split(',')[1] }) });
       const result = await response.json();
-      if (mine !== job) return;
       if (result.error) throw new Error(result.error);
-      const found = JSON.parse(result.answer.match(/\{[\s\S]*\}/)[0]);
-      const list = [...found.line1, ...found.line2, found.defender, found.attacker];
+      const data = JSON.parse(result.answer.match(/\{[\s\S]*\}/)[0]);
+      const list = [...data.line1, ...data.line2, data.defender, data.attacker];
       if (list.length !== 6 || list.some(q => !Array.isArray(q) || !q.every(Number.isFinite))) throw new Error('unclear answer');
-      points = list.map(q => [q[0] * canvas.width / 1000, q[1] * canvas.height / 1000, 1]);
-      draw();
-      info.textContent = 'AI estimate. Check that every dot is in the right place and move any that are wrong. ' +
-        'Judge at the moment the ball is played.';
-    } catch (e) {
-      if (mine === job) info.textContent = 'Could not scan: ' + e.message;
-    }
+      found = list.map(q => [q[0] * W / 1000, q[1] * H / 1000, 1]);
+    } catch (e) { problem = e.message; }
+    if (mine !== job) return;
+    points = found || [[.3, .3], [.3, .7], [.7, .3], [.7, .7], [.4, .5], [.6, .5]].map(q => [q[0] * W, q[1] * H, 1]);
+    info.textContent = (found ? 'AI estimate. ' : 'AI could not scan (' + problem + '). ') + help;
+    draw();
   }
+
+  const at = e => {
+    const r = canvas.getBoundingClientRect();
+    return [(e.clientX - r.left) * canvas.width / r.width, (e.clientY - r.top) * canvas.height / r.height, 1];
+  };
+  canvas.onpointerdown = e => {
+    const q = at(e), far = points.map(d => Math.hypot(d[0] - q[0], d[1] - q[1]));
+    held = far.indexOf(Math.min(...far));
+    if (far[held] > canvas.width / 12) held = -1;
+    else canvas.setPointerCapture(e.pointerId);
+  };
+  canvas.onpointermove = e => { if (held >= 0) { points[held] = at(e); draw(); } };
+  canvas.onpointerup = canvas.onpointercancel = () => { held = -1; };
 
   file.onchange = () => {
     if (!file.files[0]) return;
@@ -84,11 +102,5 @@
   use.onclick = () => {
     if (p.videoWidth) { halt(); analyze(p, p.videoWidth, p.videoHeight); }
     else info.textContent = 'Load a video first.';
-  };
-  canvas.onclick = e => {
-    if (pick.value === '' || points.length < 6) return;
-    const r = canvas.getBoundingClientRect();
-    points[pick.value] = [(e.clientX - r.left) * canvas.width / r.width, (e.clientY - r.top) * canvas.height / r.height, 1];
-    draw();
   };
 })();
