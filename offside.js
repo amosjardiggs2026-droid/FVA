@@ -2,8 +2,8 @@
   const API = 'https://script.google.com/macros/s/AKfycbzWTsD8anAXQnzbVoIQ-ov2pHoB49JpDLm9bBUXJ2P7EeuTPOy4Xt0mbzhLxNhMidP7/exec';
   const box = document.createElement('div');
   box.innerHTML = '<h2>Offside check</h2>' +
-    '<p>Defending shirt colour: <input value="light blue" size="10"> ' +
-    'Attacking shirt colour: <input value="dark blue" size="10"> ' +
+    '<p>Defending shirt colour: <input placeholder="automatic" size="10"> ' +
+    'Attacking shirt colour: <input placeholder="automatic" size="10"> ' +
     'Shirt number to check: <input value="9" size="3"></p>' +
     '<label>Photo: <input type="file" accept="image/*"></label> <button>Use paused video picture</button>' +
     '<p></p><canvas width="0" height="0" style="width:100%;touch-action:none"></canvas>' +
@@ -82,14 +82,19 @@
     const H = base.height = canvas.height = Math.round(height * scale);
     base.getContext('2d').drawImage(source, 0, 0, W, H);
     points = [];
+    def.value = att.value = '';
     draw();
     info.textContent = 'Scanning the field…';
     const question = 'Reply ONLY JSON. Points are [x,y] from 0 to 1000 across width and height: ' +
-      '{"line1":[[x,y],[x,y]],"line2":[[x,y],[x,y]],"defender":[x,y],"attacker":[x,y],"ball":[x,y] or null}. ' +
+      '{"defendingColour":"name","attackingColour":"name",' +
+      '"line1":[[x,y],[x,y]],"line2":[[x,y],[x,y]],"defender":[x,y],"attacker":[x,y],"ball":[x,y] or null}. ' +
+      'First work out the teams from the picture. The defending team is the one protecting the visible goal ' +
+      '(its goalkeeper stands there); the attacking team is the other one. Give each team\'s outfield shirt ' +
+      'colour as one CSS colour name without spaces, such as red, white, lightblue or darkblue. ' +
       'line2 is the white GOAL LINE that the goalposts stand on. line1 is another white painted line parallel ' +
       'to it, farther from the goal. Both points of a line must lie on the paint, far apart. ' +
-      'defender: feet of the ' + def.value + ' shirt outfield player nearest the goal line. ' +
-      'attacker: feet of the ' + att.value + ' shirt player number ' + num.value + '. ' +
+      'defender: feet of the defending outfield player nearest the goal line. ' +
+      'attacker: feet of the attacking player number ' + num.value + '. ' +
       'ball: the bottom of the ball, or null if no ball is visible.';
     let found = null, ball = null, problem = '';
     try {
@@ -99,6 +104,9 @@
       const result = await response.json();
       if (result.error) throw new Error(result.error);
       const data = JSON.parse(result.answer.match(/\{[\s\S]*\}/)[0]);
+      if (mine !== job) return;
+      def.value = data.defendingColour || '';
+      att.value = data.attackingColour || '';
       const good = q => Array.isArray(q) && q.length === 2 && q.every(Number.isFinite);
       const list = [...data.line1, ...data.line2, data.defender, data.attacker];
       if (list.length !== 6 || !list.every(good)) throw new Error('unclear answer');
