@@ -1,0 +1,226 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FVA 3D view</title>
+<style>
+body{font-family:sans-serif;font-size:1.1rem;padding:12px;margin:auto;max-width:900px}
+button,select{font-size:1rem;padding:10px 14px;margin:4px;border-radius:20px}
+canvas{width:100%;touch-action:none;display:block}
+#say{font-weight:700}
+</style>
+<h2>3D view test</h2>
+<input type="file" accept="image/*">
+<p>Box you will tap: <select id="box"><option value="small">Small box near the goal</option><option value="big">Big penalty box</option></select></p>
+<p id="say">Choose your football picture.</p>
+<canvas id="photo" width="0" height="0"></canvas>
+<div id="tools" hidden>
+  <button data-team="#e31414">🔴 Red boots</button>
+  <button data-team="#1450ff">🔵 Blue boots</button>
+  <button data-team="#ffb400">🟠 Keeper</button>
+  <button data-team="ball">⚪ Ball</button>
+  <button id="undo">↩ Undo</button>
+  <button id="make">🧊 Make 3D view</button>
+</div>
+<div id="scene" hidden>
+  <canvas id="c"></canvas>
+  <button data-view="camera">Camera side</button>
+  <button data-view="other">Other side</button>
+  <button data-view="behind">Behind the goal</button>
+  <button data-view="front">Facing the keeper</button>
+  <button data-view="top">From above</button>
+  <p>Drag the drawing to move around. This is a drawn model, not proof.</p>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const photo = $('#photo'), g = photo.getContext('2d'), c = $('#c'), d = c.getContext('2d');
+const STEPS = [['yellow', '🟡 Tap the FAR front corner of the box.'], ['orange', '🟠 Tap the NEAR front corner of the box.'],
+  ['magenta', '🩷 Tap the bottom of the NEAR goalpost.'], ['white', '⚪ Tap the bottom of the FAR goalpost.']];
+let image = null, corners = [], marks = [], team = '#e31414', H = null, side = 1;
+
+function redraw() {
+  if (!image) return;
+  g.drawImage(image, 0, 0, photo.width, photo.height);
+  const dot = (x, y, colour) => {
+    g.beginPath();
+    g.arc(x, y, photo.width / 110, 0, 7);
+    g.fillStyle = colour;
+    g.fill();
+    g.lineWidth = 2;
+    g.strokeStyle = 'black';
+    g.stroke();
+  };
+  corners.forEach((q, i) => dot(q[0], q[1], STEPS[i][0]));
+  marks.forEach(m => dot(m.x, m.y, m.team === 'ball' ? 'white' : m.team));
+  $('#say').textContent = corners.length < 4 ? STEPS[corners.length][1] : 'Now pick a colour, then tap the boots of each player.';
+  $('#tools').hidden = corners.length < 4 && !corners.length;
+}
+
+$('input').onchange = () => {
+  const file = $('input').files[0];
+  if (!file) return;
+  const next = new Image();
+  next.onload = () => {
+    image = next;
+    const scale = Math.min(1, 1280 / next.width);
+    photo.width = Math.round(next.width * scale);
+    photo.height = Math.round(next.height * scale);
+    corners = [];
+    marks = [];
+    $('#scene').hidden = true;
+    redraw();
+  };
+  next.src = URL.createObjectURL(file);
+};
+
+photo.onclick = e => {
+  if (!image) return;
+  const r = photo.getBoundingClientRect();
+  const x = (e.clientX - r.left) * photo.width / r.width, y = (e.clientY - r.top) * photo.height / r.height;
+  if (corners.length < 4) corners.push([x, y]);
+  else marks.push({ x, y, team });
+  redraw();
+};
+
+document.querySelectorAll('[data-team]').forEach(b => b.onclick = () => {
+  team = b.dataset.team;
+  $('#say').textContent = 'Now tap: ' + b.textContent;
+});
+$('#undo').onclick = () => { if (marks.length) marks.pop(); else corners.pop(); redraw(); };
+
+// Work out how a point on the picture maps to a point on the grass.
+function solve(from, to) {
+  const A = [];
+  from.forEach(([x, y], i) => {
+    const [X, Z] = to[i];
+    A.push([x, y, 1, 0, 0, 0, -X * x, -X * y, X], [0, 0, 0, x, y, 1, -Z * x, -Z * y, Z]);
+  });
+  for (let n = 0; n < 8; n++) {
+    let best = n;
+    for (let r = n + 1; r < 8; r++) if (Math.abs(A[r][n]) > Math.abs(A[best][n])) best = r;
+    [A[n], A[best]] = [A[best], A[n]];
+    if (Math.abs(A[n][n]) < 1e-9) return null;
+    for (let r = 0; r < 8; r++) {
+      if (r === n) continue;
+      const k = A[r][n] / A[n][n];
+      for (let j = n; j < 9; j++) A[r][j] -= k * A[n][j];
+    }
+  }
+  return A.map((row, i) => row[8] / row[i]);
+}
+const ground = (x, y) => {
+  const w = H[6] * x + H[7] * y + 1;
+  return [(H[0] * x + H[1] * y + H[2]) / w, (H[3] * x + H[4] * y + H[5]) / w];
+};
+
+let az = 55, el = 16, W = 360, Hh = 260, cam, F, R, U, f;
+const sub = (a, b) => a.map((v, i) => v - b[i]), dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = a => a.map(v => v / Math.hypot(...a));
+const toCamera = p => { const v = sub(p, cam); return [dot3(v, R), dot3(v, U), dot3(v, F)]; };
+const screen = q => [W / 2 + f * q[0] / q[2], Hh / 2 - f * q[1] / q[2]];
+
+function segment(p, q, colour, width) {
+  let a = toCamera(p), b = toCamera(q);
+  if (a[2] < 1 && b[2] < 1) return;
+  const cut = (x, y) => { const t = (1 - x[2]) / (y[2] - x[2]); return x.map((v, i) => v + (y[i] - v) * t); };
+  if (a[2] < 1) a = cut(a, b);
+  if (b[2] < 1) b = cut(b, a);
+  d.strokeStyle = colour;
+  d.lineWidth = width;
+  d.beginPath();
+  d.moveTo(...screen(a));
+  d.lineTo(...screen(b));
+  d.stroke();
+}
+const flat = points => points.slice(1).forEach((p, i) => segment([points[i][0], 0, points[i][1]], [p[0], 0, p[1]], 'white', 1.5));
+
+function render() {
+  const a = az * Math.PI / 180, e = el * Math.PI / 180, target = [0, 1, 12], far = 44;
+  cam = [target[0] + far * Math.cos(e) * Math.sin(a), target[1] + far * Math.sin(e), target[2] + far * Math.cos(e) * Math.cos(a)];
+  F = unit(sub(target, cam));
+  R = unit(cross(F, [0, 1, 0]));
+  U = cross(R, F);
+  f = W * 1.15;
+  d.fillStyle = '#2f8f3a';
+  d.fillRect(0, 0, W, Hh);
+  d.lineCap = 'round';
+  const sky = Hh / 2 + f * F[1] / Math.hypot(F[0], F[2]);
+  if (el < 60 && sky > 0) { d.fillStyle = '#bcd9f0'; d.fillRect(0, 0, W, sky); }
+  flat([[-34, 0], [34, 0], [34, 45], [-34, 45], [-34, 0]]);
+  flat([[-20.16, 0], [-20.16, 16.5], [20.16, 16.5], [20.16, 0]]);
+  flat([[-9.16, 0], [-9.16, 5.5], [9.16, 5.5], [9.16, 0]]);
+  const x = 3.66, h = 2.44;
+  [-x, x].forEach(px => {
+    segment([px, 0, 0], [px, h, 0], 'white', 3);
+    segment([px, h, 0], [px, h, -2], '#ddd', 1);
+    segment([px, h, -2], [px, 0, -2], '#ddd', 1);
+  });
+  segment([-x, h, 0], [x, h, 0], 'white', 3);
+  segment([-x, h, -2], [x, h, -2], '#ddd', 1);
+  const things = marks.map(m => {
+    const [X, Z] = ground(m.x, m.y);
+    return { X, Z, team: m.team, depth: toCamera([X, 1, Z])[2] };
+  }).sort((p, q) => q.depth - p.depth);
+  things.forEach(({ X, Z, team, depth }) => {
+    if (depth < 1) return;
+    if (team === 'ball') {
+      d.fillStyle = 'white';
+      d.beginPath();
+      d.arc(...screen(toCamera([X, .2, Z])), Math.max(3, f * .2 / depth), 0, 7);
+      d.fill();
+      return;
+    }
+    const w = Math.max(2, f * .26 / depth), at = (dx, y, dz = 0) => [X + dx, y, Z + dz];
+    [[at(-.4, 0, .3), at(-.15, .9)], [at(.4, 0, -.3), at(.15, .9)], [at(-.65, 1), at(-.3, 1.5)], [at(.65, 1), at(.3, 1.5)]]
+      .forEach(s => segment(s[0], s[1], team, w));
+    segment(at(0, .9), at(0, 1.5), team, w * 2);
+    d.fillStyle = team;
+    d.beginPath();
+    d.arc(...screen(toCamera(at(0, 1.85))), f * .22 / depth, 0, 7);
+    d.fill();
+  });
+}
+
+function size() {
+  W = c.clientWidth || 360;
+  Hh = Math.round(W * .62);
+  const r = window.devicePixelRatio || 1;
+  c.width = W * r;
+  c.height = Hh * r;
+  d.setTransform(r, 0, 0, r, 0, 0);
+}
+
+$('#make').onclick = () => {
+  if (corners.length < 4) { $('#say').textContent = 'Tap all four field points first.'; return; }
+  const [w, deep] = $('#box').value === 'small' ? [9.16, 5.5] : [20.16, 16.5];
+  // Is the goal on the right or the left of the picture?
+  side = corners[2][0] + corners[3][0] > corners[0][0] + corners[1][0] ? 1 : -1;
+  H = solve(corners, [[-side * w, deep], [side * w, deep], [side * 3.66, 0], [-side * 3.66, 0]]);
+  if (!H) { $('#say').textContent = 'Those field points do not work. Tap Undo and try again.'; return; }
+  const odd = marks.filter(m => { const [X, Z] = ground(m.x, m.y); return Math.abs(X) > 40 || Z < -4 || Z > 60; }).length;
+  $('#say').textContent = odd ? 'Some players landed far off the field. Check the four points and the box choice.' : '3D view is ready below.';
+  $('#scene').hidden = false;
+  az = 90 * side;
+  el = 18;
+  size();
+  render();
+  $('#scene').scrollIntoView({ behavior: 'smooth' });
+};
+
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => {
+  const views = { camera: [90 * side, 18], other: [-90 * side, 18], behind: [180, 18], front: [0, 14], top: [90 * side, 89] };
+  [az, el] = views[b.dataset.view];
+  render();
+});
+
+let last = null;
+c.onpointerdown = e => { last = [e.clientX, e.clientY]; c.setPointerCapture(e.pointerId); };
+c.onpointermove = e => {
+  if (!last) return;
+  az -= (e.clientX - last[0]) * .5;
+  el = Math.min(89, Math.max(5, el + (e.clientY - last[1]) * .3));
+  last = [e.clientX, e.clientY];
+  render();
+};
+c.onpointerup = c.onpointercancel = () => { last = null; };
+</script>
