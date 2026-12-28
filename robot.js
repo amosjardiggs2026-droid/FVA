@@ -2,63 +2,56 @@
   const style = document.createElement('style');
   style.textContent =
     '#robot{position:fixed;inset:0;z-index:99;display:none;flex-direction:column;align-items:center;' +
-    'justify-content:center;background:rgba(255,255,255,.82);color:#12306b;font-weight:700;pointer-events:none}' +
-    '#robot svg{width:220px;animation:turn 2.4s ease-in-out infinite alternate}' +
-    '#robot .eye{animation:glow 1s ease-in-out infinite alternate}' +
-    '#robot .beam{animation:sweep 1.6s ease-in-out infinite alternate}' +
-    '@keyframes turn{from{transform:perspective(500px) rotateY(-35deg)}to{transform:perspective(500px) rotateY(35deg)}}' +
-    '@keyframes glow{from{opacity:.45}to{opacity:1}}' +
-    '@keyframes sweep{from{transform:translateY(0)}to{transform:translateY(62px)}}' +
+    'justify-content:center;background:rgba(255,255,255,.85);color:#12306b;font-weight:700;pointer-events:none}' +
+    '#robot svg{width:230px;animation:float 3s ease-in-out infinite alternate}' +
+    '#robot .face{animation:glance 2.6s ease-in-out infinite alternate}' +
+    '#robot .ring{animation:spin 6s linear infinite}' +
+    '@keyframes float{from{transform:translateY(6px) rotate(-5deg)}to{transform:translateY(-6px) rotate(5deg)}}' +
+    '@keyframes glance{from{transform:translateX(-14px)}to{transform:translateX(14px)}}' +
+    '@keyframes spin{to{stroke-dashoffset:-600}}' +
     '#report #answer,#report div p,p[style*="1.2rem"]{font-size:12pt!important;font-weight:700!important;color:#12306b}';
 
   const robot = document.createElement('div');
   robot.id = 'robot';
   robot.innerHTML =
-    '<svg viewBox="0 0 200 210">' +
-    '<rect x="78" y="172" width="44" height="26" rx="8" fill="#9aa8c4"/>' +
-    '<ellipse cx="100" cy="95" rx="78" ry="86" fill="#eef2fa" stroke="#12306b" stroke-width="3"/>' +
-    '<circle cx="21" cy="100" r="11" fill="#12306b"/><circle cx="179" cy="100" r="11" fill="#12306b"/>' +
-    '<rect x="38" y="55" width="124" height="80" rx="38" fill="#0b1530"/>' +
-    '<rect class="eye" x="62" y="82" width="26" height="12" rx="6" fill="#35e0ff"/>' +
-    '<rect class="eye" x="112" y="82" width="26" height="12" rx="6" fill="#35e0ff"/>' +
-    '<rect class="beam" x="50" y="62" width="100" height="3" rx="1.5" fill="#35e0ff" opacity=".8"/>' +
-    '<path d="M82 152 h36" stroke="#12306b" stroke-width="4" stroke-linecap="round"/>' +
-    '</svg><p></p>';
+    '<svg viewBox="0 0 220 220">' +
+    '<defs><radialGradient id="shell" cx="35%" cy="28%" r="80%">' +
+    '<stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#b9c6e2"/></radialGradient></defs>' +
+    '<circle class="ring" cx="110" cy="110" r="102" fill="none" stroke="#35b8ff" stroke-width="4" ' +
+    'stroke-linecap="round" stroke-dasharray="90 60"/>' +
+    '<circle cx="110" cy="110" r="84" fill="url(#shell)"/>' +
+    '<g class="face">' +
+    '<ellipse cx="110" cy="118" rx="56" ry="48" fill="#17377a"/>' +
+    '<circle cx="90" cy="114" r="10" fill="#7fe9ff"/><circle cx="130" cy="114" r="10" fill="#7fe9ff"/>' +
+    '<path d="M94 138 q16 10 32 0" fill="none" stroke="#7fe9ff" stroke-width="4" stroke-linecap="round"/>' +
+    '</g></svg><p></p>';
   document.head.append(style);
   document.body.append(robot);
 
   const words = robot.querySelector('p');
-  let busy = 0, timer, lastSpoken = 0;
-
-  function say(text) {
-    words.textContent = text + '…';
-    if (Date.now() - lastSpoken < 3500 || speechSynthesis.speaking) return;
-    lastSpoken = Date.now();
-    const voice = new SpeechSynthesisUtterance(text);
-    voice.lang = 'en-US';
-    voice.pitch = .6;
-    voice.rate = .9;
-    voice.volume = .7;
-    speechSynthesis.speak(voice);
-  }
+  let busy = 0, lastSpoken = 0;
 
   const send = window.fetch.bind(window);
   window.fetch = async function (url, options) {
     const body = options && typeof options.body === 'string' ? options.body : '';
     if (!body.includes('"image"')) return send(url, options);
     if (!busy++) {
-      const pitch = body.includes('GOAL LINE') || body.includes('"mode":"football"');
-      const lines = pitch ? ['Scanning the pitch', 'Checking the lines', 'Analyzing the players']
-        : ['Scanning the picture', 'Analyzing the details'];
-      let i = 0;
+      const text = body.includes('GOAL LINE') ? 'Scanning the pitch, please wait.' : 'Scanning image, please wait.';
+      words.textContent = text;
       robot.style.display = 'flex';
-      say(lines[0]);
-      timer = setInterval(() => say(lines[++i % lines.length]), 4000);
+      // Speak once, not again for every picture of a whole video.
+      if (Date.now() - lastSpoken > 30000) {
+        lastSpoken = Date.now();
+        speechSynthesis.cancel();
+        const voice = new SpeechSynthesisUtterance(text);
+        voice.lang = 'en-US';
+        speechSynthesis.speak(voice);
+      }
     }
     try {
       return await send(url, options);
     } finally {
-      if (!--busy) { robot.style.display = 'none'; clearInterval(timer); }
+      if (!--busy) robot.style.display = 'none';
     }
   };
 })();
