@@ -1,9 +1,10 @@
 // Fixes the team colours in the 3D view.
 (function () {
-  let named = '';
+  let named = '', swapped = false;
 
   players = function (people, attacking) {
     named = attacking || '';
+    swapped = false;
     return people.map(p => {
       const feet = [15, 16].filter(i => seen(p[i]));
       const ids = feet.length ? feet : [13, 14].filter(i => seen(p[i]));
@@ -41,8 +42,14 @@
       const toBall = m => Math.hypot(m.x - ball.x, m.y - ball.y);
       red = nearest([...rest].sort((a, b) => toBall(a) - toBall(b))[0]);
     }
+    if (swapped) red = 1 - red;
     rest.forEach(m => m.team = nearest(m) === red ? '#e31414' : '#1450ff');
   }
+
+  const swap = document.createElement('button');
+  swap.textContent = '🔁 Swap red and blue';
+  swap.onclick = () => { swapped = !swapped; sort(); render(); };
+  c.after(swap);
 
   const before = update;
   update = function () {
